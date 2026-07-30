@@ -73,6 +73,12 @@ jobs:
           mkdir -p "${GITHUB_WORKSPACE}/out"
           # 去掉 LD=ld.lld，使用 CROSS_COMPILE 对应的 aarch64-linux-gnu-ld
           # lld 会导致 vdso.lds 构建流程异常
+          #
+          # KCFLAGS 里加的 -Wno-xxx：老内核代码是针对老版 clang(~4.0) 写的，
+          # 换成系统 clang-14 后，一些老代码触发了新增的严格警告，
+          # 而内核 Makefile 默认把警告当错误(-Werror)处理，导致编译失败。
+          # 这里逐个放行确认过的、纯警告级别、不影响生成代码正确性的检查项。
+          KCFLAGS="-Wno-unused-but-set-variable"
           COMMON_ARGS="O=${GITHUB_WORKSPACE}/out
             ARCH=arm64
             CROSS_COMPILE=aarch64-linux-gnu-
@@ -82,7 +88,8 @@ jobs:
             NM=llvm-nm
             OBJCOPY=llvm-objcopy
             OBJDUMP=llvm-objdump
-            STRIP=llvm-strip"
+            STRIP=llvm-strip
+            KCFLAGS=$KCFLAGS"
           # 1. 生成配置
           make -j"$(nproc)" $COMMON_ARGS achilles6_row_wifi_defconfig
           # 2. 编译内核
