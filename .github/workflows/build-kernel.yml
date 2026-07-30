@@ -128,7 +128,14 @@ jobs:
             "CC=clang"
             "AR=llvm-ar"
             "NM=llvm-nm"
-            "OBJCOPY=llvm-objcopy"
+            # OBJCOPY：llvm-objcopy（LLVM 14）在把 vmlinux 转成裸二进制 Image
+            # 时会严格校验每个 section 的 sh_link 字段是否指向合法的符号表，
+            # 而老内核 -r 部分链接遗留下来的 .rela 段的 sh_link 不满足这个
+            # 更严格的检查，报 "Link field value ... is not a symbol table"
+            # 直接失败退出；GNU objcopy 对这种情况是容忍的。这里把最终转换
+            # 用的 OBJCOPY 换回系统自带的 aarch64-linux-gnu-objcopy，
+            # 其余步骤（编译、AR/NM 等）继续用 llvm 工具链不变。
+            "OBJCOPY=aarch64-linux-gnu-objcopy"
             "OBJDUMP=llvm-objdump"
             "STRIP=llvm-strip"
             "KCFLAGS=${KCFLAGS}"
