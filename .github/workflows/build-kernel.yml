@@ -67,20 +67,6 @@ jobs:
             grep "yylloc" "$DTC_LEXER"
           fi
 
-      - name: Strip hardcoded -Werror from Makefiles
-        working-directory: kernel-4.9
-        run: |
-          # 部分子目录（如 kernel/、arch/arm64/mm/）在自己的 Makefile 里
-          # 硬编码了 ccflags-y += -Werror（或直接 -Werror）。
-          # 这些参数在编译命令行里排在我们传入的 KCFLAGS="-Wno-error" 之后，
-          # 会重新把 -Werror 打开，导致 KCFLAGS 的 -Wno-error 失效。
-          # 这里批量删除源码树里所有 Makefile/Kbuild 文件中硬编码的 -Werror。
-          grep -rl -- '-Werror' --include=Makefile --include=Kbuild . | while read -r f; do
-            sed -i 's/[[:space:]]*-Werror\b//g' "$f"
-          done
-          echo "剩余包含 -Werror 的 Makefile/Kbuild 文件（应为空）:"
-          grep -rl -- '-Werror' --include=Makefile --include=Kbuild . || echo "无"
-
       - name: Build kernel
         working-directory: kernel-4.9
         run: |
@@ -88,14 +74,13 @@ jobs:
           # 去掉 LD=ld.lld，使用 CROSS_COMPILE 对应的 aarch64-linux-gnu-ld
           # lld 会导致 vdso.lds 构建流程异常
           #
-          # KCFLAGS 说明：老内核代码是针对老版 clang(~4.0) 写的，
-          # 换成系统 clang-14 后，大量老代码触发了新增的严格警告，
-          # 内核 Makefile 默认把警告当错误(-Werror)处理，导致编译反复因新警告失败。
-          # 直接用 -Wno-error 把"警告"降级为非致命，不再逐条加白名单。
-          # 注意：这不会掩盖真正的语法/类型错误，只是让警告不再阻断编译。
-          # （硬编码在各子目录 Makefile 里的 -Werror 已在上一步清除，
-          #   否则会排在 KCFLAGS 之后重新覆盖 -Wno-error。）
-          KCFLAGS="-Wno-error"
+          # KCFLAGS 里加的 -Wno-xxx：老内核代码是针对老版 clang(~4.0) 写的，
+          # 换成系统 clang-14 后，一些老代码触发了新增的严格警告，
+          # 而部分子目录 Makefile 硬编码了 -Werror，导致这些警告变成致命错误。
+          # 这里逐个放行确认过的、纯警告级别、不影响生成代码正确性的检查项：
+          #   -Wno-unused-but-set-variable : kernel/fork.c 里 stack_vm_area 赋值未读
+          #   -Wno-misleading-indentation  : focaltech 触摸屏驱动的缩进风格问题
+          KCFLAGS="-Wno-unused-but-set-variable -Wno-misleading-indentation"
           COMMON_ARGS="O=${GITHUB_WORKSPACE}/out
             ARCH=arm64
             CROSS_COMPILE=aarch64-linux-gnu-
