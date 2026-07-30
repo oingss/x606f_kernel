@@ -1,68 +1,113 @@
 name: Build Kernel
 
 on:
+  workflow_dispatch:
   push:
     branches: [ main ]
     paths:
       - 'kernel-4.9/**'
-      - 'Kernel_build.sh'
       - '.github/workflows/build-kernel.yml'
-  pull_request:
-    branches: [ main ]
-  workflow_dispatch:   # 允许在 Actions 页面手动触发
 
 jobs:
   build:
-    runs-on: ubuntu-20.04
-    # 仓库自带的 clang-4691093 是老版本 NDK 工具链，依赖 libtinfo.so.5。
-    # ubuntu-22.04/24.04 runner 默认没有这个库，20.04 自带，兼容性最省心。
-
+    runs-on: ubuntu-22.04
     steps:
-      - name: Checkout repository
+      - name: Checkout kernel source
         uses: actions/checkout@v4
-        # 仓库较大（含预置工具链），浅克隆即可，不需要历史记录
         with:
           fetch-depth: 1
 
-      - name: Install build dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential \
-            bc \
-            bison \
-            flex \
-            libssl-dev \
-            libelf-dev \
-            libncurses-dev \
-            python3 \
-            zip \
-            unzip \
-            rsync \
-            git \
-            libtinfo5 \
-            device-tree-compiler
+            bc bison flex libssl-dev libelf-dev \
+            make git libncurses-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            clang lld llvm \
+            python2
+          # 创建 python -> python2 软链接（老内核 Kconfig/脚本部分依赖 python2）
+          sudo ln -sf /usr/bin/python2 /usr/local/bin/python
 
-      - name: Make build script executable
-        run: chmod +x Kernel_build.sh
+      - name: Fix script permissions
+        working-directory: kernel-4.9
+        run: |
+          find scripts/ -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
+          find scripts/ -name "*.pl" -exec chmod +x {} + 2>/dev/null || true
+          find scripts/ -name "*.py" -exec chmod +x {} + 2>/dev/null || true
+          find tools/   -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
+          find tools/   -name "*.py" -exec chmod +x {} + 2>/dev/null || true
+          find scripts/ -type f ! -name "*.*" -exec chmod +x {} + 2>/dev/null || true
+          chmod +x scripts/dtc/dtc_overlay 2>/dev/null || true
+          chmod +x scripts/ld-version.sh   2>/dev/null || true
+          chmod +x tools/dct/DrvGen.py     2>/dev/null || true
+
+      - name: Fix DrvGen.py python2 shebang
+        working-directory: kernel-4.9
+        run: |
+          if [ -d tools/dct ]; then
+            find tools/dct/ -name "*.py" | while read f; do
+              if head -1 "$f" | grep -q "^#!"; then
+                sed -i '1s|^#!.*|#!/usr/bin/env python2|' "$f"
+              else
+                sed -i '1s|^|#!/usr/bin/env python2\n|' "$f"
+              fi
+            done
+            echo "Shebang check:"
+            head -1 tools/dct/DrvGen.py 2>/dev/null || true
+          fi
+
+      - name: Fix dtc yylloc multiple definition (gcc 10+ compatibility)
+        working-directory: kernel-4.9
+        run: |
+          DTC_LEXER="scripts/dtc/dtc-lexer.lex.c_shipped"
+          if [ -f "$DTC_LEXER" ]; then
+            sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' "$DTC_LEXER"
+            echo "Fixed: $DTC_LEXER"
+            grep "yylloc" "$DTC_LEXER"
+          fi
 
       - name: Build kernel
-        run: ./Kernel_build.sh
-
-      - name: Locate build output
-        id: locate
+        working-directory: kernel-4.9
         run: |
-          IMG_PATH="out/target/product/achilles6_row_wifi/obj/KERNEL_OBJ/arch/arm64/boot/Image.gz-dtb"
-          if [ ! -f "$IMG_PATH" ]; then
-            echo "编译产物未找到: $IMG_PATH"
+          mkdir -p "${GITHUB_WORKSPACE}/out"
+          # 去掉 LD=ld.lld，使用 CROSS_COMPILE 对应的 aarch64-linux-gnu-ld
+          # lld 会导致 vdso.lds 构建流程异常
+          COMMON_ARGS="O=${GITHUB_WORKSPACE}/out
+            ARCH=arm64
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CC=clang
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip"
+          # 1. 生成配置
+          make -j"$(nproc)" $COMMON_ARGS achilles6_row_wifi_defconfig
+          # 2. 编译内核
+          make -j"$(nproc)" $COMMON_ARGS
+
+      - name: Check output
+        run: |
+          if [ -f "out/arch/arm64/boot/Image.gz-dtb" ]; then
+            echo "✅ Build successful! Image.gz-dtb"
+            ls -lh out/arch/arm64/boot/Image.gz-dtb
+          elif [ -f "out/arch/arm64/boot/Image.gz" ]; then
+            echo "✅ Build successful! Image.gz"
+            ls -lh out/arch/arm64/boot/Image.gz
+          else
+            echo "❌ Kernel image not found, listing boot dir:"
+            ls -lh out/arch/arm64/boot/ || true
             exit 1
           fi
-          echo "img_path=$IMG_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Upload kernel image artifact
+      - name: Upload kernel image
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-image-${{ github.sha }}
-          path: ${{ steps.locate.outputs.img_path }}
+          name: kernel-${{ github.sha }}
+          path: |
+            out/arch/arm64/boot/Image.gz-dtb
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/Image
           if-no-files-found: error
-          retention-days: 14
