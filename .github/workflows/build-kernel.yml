@@ -79,8 +79,9 @@ jobs:
           # 而部分子目录 Makefile 硬编码了 -Werror，导致这些警告变成致命错误。
           # 这里逐个放行确认过的、纯警告级别、不影响生成代码正确性的检查项：
           #   -Wno-unused-but-set-variable : kernel/fork.c 里 stack_vm_area 赋值未读
-          #   -Wno-misleading-indentation  : focaltech 触摸屏驱动的缩进风格问题
-          KCFLAGS="-Wno-unused-but-set-variable -Wno-misleading-indentation"
+          #   -Wno-misleading-indentation  : focaltech 触摸屏驱动、dbmdx 音频编解码驱动的缩进风格问题
+          #   -Wno-bitwise-instead-of-logical : of_touchscreen.c 用 | 而非 || 组合布尔值（老代码常见写法，逻辑等价）
+          KCFLAGS="-Wno-unused-but-set-variable -Wno-misleading-indentation -Wno-bitwise-instead-of-logical"
           COMMON_ARGS="O=${GITHUB_WORKSPACE}/out
             ARCH=arm64
             CROSS_COMPILE=aarch64-linux-gnu-
