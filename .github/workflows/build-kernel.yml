@@ -1,0 +1,65 @@
+name: Build Kernel
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'kernel-4.9/**'
+      - 'Kernel_build.sh'
+      - '.github/workflows/build-kernel.yml'
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:   # 允许在 Actions 页面手动触发
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        # 仓库较大（含预置工具链），浅克隆即可，不需要历史记录
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            bc \
+            bison \
+            flex \
+            libssl-dev \
+            libelf-dev \
+            libncurses-dev \
+            python3 \
+            zip \
+            unzip \
+            rsync \
+            git \
+            device-tree-compiler
+
+      - name: Make build script executable
+        run: chmod +x Kernel_build.sh
+
+      - name: Build kernel
+        run: ./Kernel_build.sh
+
+      - name: Locate build output
+        id: locate
+        run: |
+          IMG_PATH="out/target/product/achilles6_row_wifi/obj/KERNEL_OBJ/arch/arm64/boot/Image.gz-dtb"
+          if [ ! -f "$IMG_PATH" ]; then
+            echo "编译产物未找到: $IMG_PATH"
+            exit 1
+          fi
+          echo "img_path=$IMG_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload kernel image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-image-${{ github.sha }}
+          path: ${{ steps.locate.outputs.img_path }}
+          if-no-files-found: error
+          retention-days: 14
