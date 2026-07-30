@@ -112,7 +112,14 @@ jobs:
           # 会被 shell 按空格拆开，只有第一个词被识别为 KCFLAGS 赋值，
           # 其余的词会被 make 误当成独立的编译目标而丢弃，导致白名单实际未生效。
           # 用数组 + "${ARGS[@]}" 传参可以保留每一项内部的完整值，避免这个问题。
-          KCFLAGS="-Wno-unused-but-set-variable -Wno-misleading-indentation -Wno-bitwise-instead-of-logical"
+          # -fno-builtin-bcmp / -fno-builtin-stpcpy：clang 会把某些字节比较/
+          # 字符串拷贝的代码模式识别并重写为对 bcmp()/stpcpy() 的调用，
+          # 这是假设链接时有完整 libc 提供这两个符号。但内核是 freestanding
+          # 环境，没有 libc，链接 vmlinux 时就会报
+          # "undefined reference to `bcmp'/`stpcpy'"。
+          # 关掉这两个 builtin 识别，让 clang 老老实实生成内联/原始代码，
+          # 不再生成对外部符号的调用。
+          KCFLAGS="-Wno-unused-but-set-variable -Wno-misleading-indentation -Wno-bitwise-instead-of-logical -fno-builtin-bcmp -fno-builtin-stpcpy"
           ARGS=(
             "O=${GITHUB_WORKSPACE}/out"
             "ARCH=arm64"
