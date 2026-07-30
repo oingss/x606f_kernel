@@ -1,0 +1,198 @@
+name: Build Kernel (KernelSU)
+
+# 与 build-kernel.yml 是姊妹 workflow：这个版本会先把 KernelSU 源码
+# 集成进 kernel-4.9 再编译，其余编译步骤/踩坑修复与原 workflow 保持一致，
+# 便于对照维护。默认不跟随 push 自动触发，避免和纯净内核构建混在一起。
+on:
+  workflow_dispatch:
+    inputs:
+      ksu_variant:
+        description: "KernelSU 变体"
+        required: true
+        default: "KernelSU-Next"
+        type: choice
+        options:
+          - KernelSU-Next
+          - KernelSU
+      ksu_ref:
+        description: "KernelSU 分支/tag（留空使用变体默认分支）"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison flex libssl-dev libelf-dev \
+            make git curl libncurses-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            clang lld llvm \
+            python2
+          # 创建 python -> python2 软链接（老内核 Kconfig/脚本部分依赖 python2）
+          sudo ln -sf /usr/bin/python2 /usr/local/bin/python
+
+      - name: Fix script permissions
+        working-directory: kernel-4.9
+        run: |
+          find scripts/ -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
+          find scripts/ -name "*.pl" -exec chmod +x {} + 2>/dev/null || true
+          find scripts/ -name "*.py" -exec chmod +x {} + 2>/dev/null || true
+          find tools/   -name "*.sh" -exec chmod +x {} + 2>/dev/null || true
+          find tools/   -name "*.py" -exec chmod +x {} + 2>/dev/null || true
+          find scripts/ -type f ! -name "*.*" -exec chmod +x {} + 2>/dev/null || true
+          chmod +x scripts/dtc/dtc_overlay 2>/dev/null || true
+          chmod +x scripts/ld-version.sh   2>/dev/null || true
+          chmod +x tools/dct/DrvGen.py     2>/dev/null || true
+
+      - name: Fix DrvGen.py python2 shebang
+        working-directory: kernel-4.9
+        run: |
+          if [ -d tools/dct ]; then
+            find tools/dct/ -name "*.py" | while read f; do
+              if head -1 "$f" | grep -q "^#!"; then
+                sed -i '1s|^#!.*|#!/usr/bin/env python2|' "$f"
+              else
+                sed -i '1s|^|#!/usr/bin/env python2\n|' "$f"
+              fi
+            done
+            echo "Shebang check:"
+            head -1 tools/dct/DrvGen.py 2>/dev/null || true
+          fi
+
+      - name: Fix dtc yylloc multiple definition (gcc 10+ compatibility)
+        working-directory: kernel-4.9
+        run: |
+          DTC_LEXER="scripts/dtc/dtc-lexer.lex.c_shipped"
+          if [ -f "$DTC_LEXER" ]; then
+            sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' "$DTC_LEXER"
+            echo "Fixed: $DTC_LEXER"
+            grep "yylloc" "$DTC_LEXER"
+          fi
+
+      - name: Fix .builtin_fw alignment (clang relocation truncated to fit)
+        working-directory: kernel-4.9
+        run: |
+          # 已知问题（ClangBuiltLinux/linux#1204）：用 clang 编译 arm64 内核时，
+          # 链接脚本里的 .builtin_fw 段没有强制对齐到 8 字节，空段时会导致
+          # R_AARCH64_LDST64_ABS_LO12_NC 重定位 "relocation truncated to fit"。
+          # 官方修复（5.11 合入）只是给该段加一行 ALIGN(8)，这里手动补上。
+          LDS_H="include/asm-generic/vmlinux.lds.h"
+          if [ ! -f "$LDS_H" ]; then
+            echo "WARNING: $LDS_H not found, skipping patch."
+          elif grep -B1 '\.builtin_fw.*: AT(ADDR(\.builtin_fw)' "$LDS_H" | grep -q 'ALIGN(8)'; then
+            echo "Already patched, skipping."
+          elif grep -q '\.builtin_fw.*: AT(ADDR(\.builtin_fw)' "$LDS_H"; then
+            sed -i '/\.builtin_fw.*: AT(ADDR(\.builtin_fw)/i\	. = ALIGN(8);						\\' "$LDS_H"
+            echo "Patched: $LDS_H"
+            grep -n -B2 -A4 '\.builtin_fw.*: AT(ADDR(\.builtin_fw)' "$LDS_H"
+          else
+            echo "WARNING: .builtin_fw section not found in expected format, skipping patch."
+          fi
+
+      - name: Integrate KernelSU
+        working-directory: kernel-4.9
+        run: |
+          set -e
+          VARIANT="${{ github.event.inputs.ksu_variant }}"
+          REF="${{ github.event.inputs.ksu_ref }}"
+
+          if [ "$VARIANT" = "KernelSU-Next" ]; then
+            SETUP_URL="https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh"
+            DEFAULT_REF="next"
+          else
+            SETUP_URL="https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh"
+            DEFAULT_REF="main"
+          fi
+          [ -z "$REF" ] && REF="$DEFAULT_REF"
+
+          echo "使用 $VARIANT (ref: $REF) 进行集成"
+          curl -LSs "$SETUP_URL" | bash -s "$REF"
+
+          echo "== 集成后顶层 Makefile 相关行 =="
+          grep -n "KernelSU" Makefile || true
+
+          echo "== KernelSU 源码是否存在 =="
+          ls -d KernelSU* 2>/dev/null || (echo "KernelSU 目录未生成，setup 脚本可能失败" && exit 1)
+
+      - name: Enable KernelSU-required kernel configs
+        working-directory: kernel-4.9
+        run: |
+          CONFIG_FILE="arch/arm64/configs/achilles6_row_wifi_defconfig"
+          # 老式 defconfig，直接追加即可，随后 make defconfig 会规整/去重。
+          # 手动 hook 方案（非 GKI）依赖以下这些能力：
+          #   KPROBES/KPROBE_EVENTS : KernelSU 部分实现路径用到 kprobes
+          #   OVERLAY_FS            : 模块挂载 (ksud) 需要 overlayfs
+          #   MODULES                : 允许内核模块（KernelSU 自身以内联方式编译进内核，
+          #                            但保留 MODULES 以兼容其它厂商 vendor 模块）
+          {
+            echo "CONFIG_KPROBES=y"
+            echo "CONFIG_HAVE_KPROBES=y"
+            echo "CONFIG_KPROBE_EVENTS=y"
+            echo "CONFIG_OVERLAY_FS=y"
+            echo "CONFIG_MODULES=y"
+          } >> "$CONFIG_FILE"
+
+          echo "== 追加后相关行 =="
+          grep -E "KPROBES|OVERLAY_FS|CONFIG_MODULES=" "$CONFIG_FILE"
+
+      - name: Build kernel
+        working-directory: kernel-4.9
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/out"
+          # 说明同 build-kernel.yml：LD 保留系统 aarch64-linux-gnu-ld（lld 对老内核
+          # 部分链接 -r 兼容性不完整）；OBJCOPY 同理换回 GNU objcopy。
+          # KCFLAGS 里额外放行的告警条目沿用原 workflow，理由见 build-kernel.yml 注释。
+          KCFLAGS="-Wno-unused-but-set-variable -Wno-misleading-indentation -Wno-bitwise-instead-of-logical -fno-builtin-bcmp -fno-builtin-stpcpy"
+          ARGS=(
+            "O=${GITHUB_WORKSPACE}/out"
+            "ARCH=arm64"
+            "CROSS_COMPILE=aarch64-linux-gnu-"
+            "CLANG_TRIPLE=aarch64-linux-gnu-"
+            "CC=clang"
+            "AR=llvm-ar"
+            "NM=llvm-nm"
+            "OBJCOPY=aarch64-linux-gnu-objcopy"
+            "OBJDUMP=llvm-objdump"
+            "STRIP=llvm-strip"
+            "KCFLAGS=${KCFLAGS}"
+          )
+          # 1. 生成配置（此时 defconfig 已含 KernelSU 所需 config 追加项）
+          make -j"$(nproc)" "${ARGS[@]}" achilles6_row_wifi_defconfig
+          # 2. 确认关键 config 最终生效（追加的行有可能被同名旧行覆盖，需要复核）
+          echo "== 生成的 .config 中 KernelSU 相关项 =="
+          grep -E "CONFIG_KPROBES=|CONFIG_KPROBE_EVENTS=|CONFIG_OVERLAY_FS=|CONFIG_MODULES=" "${GITHUB_WORKSPACE}/out/.config" || true
+          # 3. 编译内核
+          make -j"$(nproc)" "${ARGS[@]}"
+
+      - name: Check output
+        run: |
+          if [ -f "out/arch/arm64/boot/Image.gz-dtb" ]; then
+            echo "✅ Build successful! Image.gz-dtb"
+            ls -lh out/arch/arm64/boot/Image.gz-dtb
+          elif [ -f "out/arch/arm64/boot/Image.gz" ]; then
+            echo "✅ Build successful! Image.gz"
+            ls -lh out/arch/arm64/boot/Image.gz
+          else
+            echo "❌ Kernel image not found, listing boot dir:"
+            ls -lh out/arch/arm64/boot/ || true
+            exit 1
+          fi
+
+      - name: Upload kernel image
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-kernelsu-${{ github.event.inputs.ksu_variant }}-${{ github.sha }}
+          path: |
+            out/arch/arm64/boot/Image.gz-dtb
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/Image
+          if-no-files-found: error
