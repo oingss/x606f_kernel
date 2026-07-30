@@ -1,0 +1,75 @@
+name: Fetch and Extract Kernel Source
+
+# 手动触发
+on:
+  workflow_dispatch:
+    inputs:
+      commit_message:
+        description: "提交信息"
+        required: false
+        default: "chore: extract kernel source from code.tar.gz"
+
+# 内核源码解压后文件极多，避免和其他 workflow 并发写仓库
+concurrency:
+  group: extract-kernel-source
+  cancel-in-progress: false
+
+jobs:
+  extract-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download code.tar.gz
+        run: |
+          curl -fL --retry 3 --retry-delay 5 \
+            -o code.tar.gz \
+            "https://github.com/oingss/9899/releases/download/test/m10-code.tar.gz"
+          ls -lh code.tar.gz
+
+      - name: Extract archive to repository root
+        run: |
+          # 解压到临时目录，避免污染 .git 等特殊目录
+          mkdir -p _extract_tmp
+          tar -xzf code.tar.gz -C _extract_tmp
+
+          # 如果压缩包内是单一顶层目录（常见于源码包），将其内容平铺到仓库根目录
+          entries=(_extract_tmp/*)
+          if [ "${#entries[@]}" -eq 1 ] && [ -d "${entries[0]}" ]; then
+            src="${entries[0]}"
+          else
+            src="_extract_tmp"
+          fi
+
+          # 复制到仓库根目录（保留权限、符号链接等属性，覆盖已存在的同名文件）
+          cp -a "$src"/. .
+
+          # 清理临时文件
+          rm -rf _extract_tmp code.tar.gz
+
+      - name: Show summary
+        run: |
+          echo "共解压出的顶层条目："
+          ls -la | head -50
+          echo "文件总数（不含 .git）："
+          find . -path ./.git -prune -o -type f -print | wc -l
+
+      - name: Commit and push
+        env:
+          COMMIT_MSG: ${{ github.event.inputs.commit_message }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "没有变更，跳过提交。"
+            exit 0
+          fi
+
+          git commit -m "$COMMIT_MSG"
+          git push origin HEAD
