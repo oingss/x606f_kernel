@@ -71,8 +71,10 @@ jobs:
         working-directory: kernel-4.9
         run: |
           mkdir -p "${GITHUB_WORKSPACE}/out"
-          # 去掉 LD=ld.lld，使用 CROSS_COMPILE 对应的 aarch64-linux-gnu-ld
-          # lld 会导致 vdso.lds 构建流程异常
+          # LD=ld.lld：系统 aarch64-linux-gnu-ld (GNU binutils) 链接 vmlinux 时
+          # 报 "relocation truncated to fit" (符号地址超出短距离寻址指令的可表达范围)，
+          # 这是老内核搭配 clang-14 生成的目标文件在某些指令选择下和 GNU ld 配合不佳导致的。
+          # 原厂工具链本来就是 clang 配 lld 一起用的，这里换回 LLVM 自带的 lld 链接器。
           #
           # KCFLAGS 里加的 -Wno-xxx：老内核代码是针对老版 clang(~4.0) 写的，
           # 换成系统 clang-14 后，一些老代码触发了新增的严格警告，
@@ -94,6 +96,7 @@ jobs:
             "CROSS_COMPILE=aarch64-linux-gnu-"
             "CLANG_TRIPLE=aarch64-linux-gnu-"
             "CC=clang"
+            "LD=ld.lld"
             "AR=llvm-ar"
             "NM=llvm-nm"
             "OBJCOPY=llvm-objcopy"
