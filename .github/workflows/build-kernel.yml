@@ -67,6 +67,20 @@ jobs:
             grep "yylloc" "$DTC_LEXER"
           fi
 
+      - name: Strip hardcoded -Werror from Makefiles
+        working-directory: kernel-4.9
+        run: |
+          # 部分子目录（如 kernel/、arch/arm64/mm/）在自己的 Makefile 里
+          # 硬编码了 ccflags-y += -Werror（或直接 -Werror）。
+          # 这些参数在编译命令行里排在我们传入的 KCFLAGS="-Wno-error" 之后，
+          # 会重新把 -Werror 打开，导致 KCFLAGS 的 -Wno-error 失效。
+          # 这里批量删除源码树里所有 Makefile/Kbuild 文件中硬编码的 -Werror。
+          grep -rl -- '-Werror' --include=Makefile --include=Kbuild . | while read -r f; do
+            sed -i 's/[[:space:]]*-Werror\b//g' "$f"
+          done
+          echo "剩余包含 -Werror 的 Makefile/Kbuild 文件（应为空）:"
+          grep -rl -- '-Werror' --include=Makefile --include=Kbuild . || echo "无"
+
       - name: Build kernel
         working-directory: kernel-4.9
         run: |
@@ -79,6 +93,8 @@ jobs:
           # 内核 Makefile 默认把警告当错误(-Werror)处理，导致编译反复因新警告失败。
           # 直接用 -Wno-error 把"警告"降级为非致命，不再逐条加白名单。
           # 注意：这不会掩盖真正的语法/类型错误，只是让警告不再阻断编译。
+          # （硬编码在各子目录 Makefile 里的 -Werror 已在上一步清除，
+          #   否则会排在 KCFLAGS 之后重新覆盖 -Wno-error。）
           KCFLAGS="-Wno-error"
           COMMON_ARGS="O=${GITHUB_WORKSPACE}/out
             ARCH=arm64
