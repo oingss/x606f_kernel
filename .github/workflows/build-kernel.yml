@@ -13,7 +13,9 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-20.04
+    # 仓库自带的 clang-4691093 是老版本 NDK 工具链，依赖 libtinfo.so.5。
+    # ubuntu-22.04/24.04 runner 默认没有这个库，20.04 自带，兼容性最省心。
 
     steps:
       - name: Checkout repository
@@ -38,6 +40,7 @@ jobs:
             unzip \
             rsync \
             git \
+            libtinfo5 \
             device-tree-compiler
 
       - name: Make build script executable
